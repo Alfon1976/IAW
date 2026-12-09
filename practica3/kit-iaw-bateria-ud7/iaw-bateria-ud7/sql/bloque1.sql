@@ -17,6 +17,7 @@ GRANT SELECT, LOCK TABLES, SHOW VIEW ON cumbres.* TO 'cumbres_copias'@'%';
 
 
 CREATE USER IF NOT EXISTS 'cumbres_web'@'%' IDENTIFIED BY 'Web-Cumbres-2026';
+REVOKE ALL PRIVILEGES, GRANT OPTION FROM 'cumbres_web'@'%';
 GRANT ALL PRIVILEGES ON cumbres.* TO 'cumbres_web'@'%';
 
 
