@@ -1,0 +1,392 @@
+===== servidor/radio.env =====
+# Los secretos de Radio Marea. Los leen la web (PHP, en cada petición) y la API (Python, al arrancar).
+# Este fichero NO está en la carpeta de la web y NO va a Git (mira .gitignore).
+# Formato: CLAVE=valor, sin espacios alrededor del = y sin comillas.
+
+# 👀 La contraseña del estudio (para entrar en /api/estudio). Ya está puesta.
+LOCUTOR_CLAVE=sintonia-de-medianoche
+
+# ✍️ B2 · La llave que firma las sesiones de la API: larga y al azar (UD5, apartado 7.3).
+SECRET_KEY=fd5c2e7c16d58b956435846adbcfe071c6f85bf687997629be09b08229dbfd91
+
+# La base de datos (bloque C)
+DB_HOST=db
+DB_NAME=radio
+# ✍️ C2 · El usuario que creas en el C1 y su contraseña.
+DB_USER=radio_web
+DB_PASS=***
+
+# 👀 El usuario de las copias de seguridad (C4): el del ejemplo de sql/usuarios.sql, que solo lee.
+COPIAS_USER=radio_copias
+COPIAS_PASS=***
+
+===== servidor/copia.sh =====
+#!/bin/sh
+# Copia de seguridad de la base de datos de Radio Marea (UD6, apartado 10). Se lanza con: ./practica.sh copia
+# Corre en «admin», el ordenador del administrador: tu carpeta servidor/ es /srv/servidor y copias/ es /copias.
+# En un servidor de verdad la lanzaría cron cada noche: 30 3 * * * /srv/servidor/copia.sh
+# Este script va a Git: por eso NO lleva ninguna contraseña escrita.
+set -e
+
+# ✍️ C4 · Escribe el script, paso a paso:
+#   1. Carga las variables de /srv/servidor/radio.env (así tienes $DB_HOST, $DB_NAME, $COPIAS_USER, $COPIAS_PASS…).
+#   2. Una variable FECHA con la fecha y la hora, así: 20261123-033000.
+#   3. La copia de la base $DB_NAME con mysqldump, entrando como el usuario de las copias (COPIAS_USER, no radio_web),
+#      en /copias/radio-$FECHA.sql. Sin bloquear la web y sin pedir el permiso PROCESS.
+#   4. Que no se acumulen: borra las copias radio-*.sql de más de 7 días.
+#   5. Que diga qué fichero ha creado.
+
+
+===== web/inc/db.php =====
+<?php
+declare(strict_types=1);
+// La conexión con la base de datos de la radio (bloque C). La usa inc/datos.php.
+
+// 👀 Lee un fichero «CLAVE=valor» (el mismo radio.env que usa Python) y lo devuelve como array.
+//    Se salta las líneas vacías y los comentarios (#). Ejemplo: leer_env('/etc/radio/radio.env')['DB_NAME'] → 'radio'
+function leer_env(string $fichero): array
+{
+    $cfg = [];
+    foreach (file($fichero, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $linea) {
+        if (str_starts_with(trim($linea), '#') || !str_contains($linea, '=')) {
+            continue;
+        }
+        [$clave, $valor] = explode('=', $linea, 2);
+        $cfg[trim($clave)] = trim($valor);
+    }
+    return $cfg;
+}
+
+// ✍️ C2 · Devuelve una conexión PDO con MariaDB (UD6, apartados 5.1 y 6):
+//         - todo sale de /etc/radio/radio.env (es tu servidor/radio.env): host, base, usuario y contraseña;
+//         - en el DSN, también charset=utf8mb4;
+//         - que lance una excepción si algo falla y que cada fila sea un array con los nombres de las columnas.
+//         En este fichero no puede quedar escrita ninguna contraseña.
+// function conectar(): PDO
+// {
+//     throw new RuntimeException('Sin hacer: conectar() (C2)');
+// }
+
+
+
+function conectar(): PDO
+{
+    $cfg = leer_env('/etc/radio/radio.env');
+$dsn = "mysql:host={$cfg['DB_HOST']};dbname={$cfg['DB_NAME']};charset=utf8mb4";
+return new PDO($dsn, $cfg['DB_USER'], $cfg['DB_PASS'], [
+    PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+    PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+]);
+}
+
+===== web/inc/datos.php =====
+<?php
+declare(strict_types=1);
+// De dónde salen los programas. Las páginas solo llaman a programas($dia) y a origen_datos(): no saben si hay base de datos.
+require_once __DIR__ . '/db.php';
+
+// 👀 Datos de prueba, para el bloque A (todavía sin base de datos). En el C3 dejan de usarse.
+const PARRILLA_DE_PRUEBA = [
+    ['dia' => 'lunes',  'hora' => '07:00:00', 'nombre' => 'Despierta, Marea (prueba)',   'locutor' => 'Lola Ruiz'],
+    ['dia' => 'lunes',  'hora' => '22:00:00', 'nombre' => 'Faro de medianoche (prueba)', 'locutor' => 'Toni Ancla'],
+    ['dia' => 'martes', 'hora' => '18:00:00', 'nombre' => 'Mareas de rock (prueba)',     'locutor' => 'Inés Barca'],
+];
+
+// ✍️ C3 · Los programas de ese día, de la tabla programas, ordenados por hora (UD6, apartado 7).
+//         El día lo escribe el oyente en la URL (?dia=…): consulta preparada, nunca pegado dentro del SQL.
+//         Cada programa, un array con las claves hora, nombre y locutor (las usan index.php y parrilla.php).
+// function programas(string $dia): array
+// {
+//     return array_values(array_filter(PARRILLA_DE_PRUEBA, fn ($p) => $p['dia'] === $dia));
+// }
+
+
+function programas(string $dia): array
+{
+    $st = conectar()->prepare('SELECT hora, nombre, locutor FROM programas WHERE dia = ? ORDER BY hora');
+    $st->execute([$dia]);
+
+    return $st->fetchAll();
+}
+
+
+
+
+// 👀 Para el pie de la parrilla: con qué usuario está conectada la web (o por qué no puede).
+function origen_datos(): string
+{
+    try {
+        $yo = conectar()->query('SELECT CURRENT_USER()')->fetchColumn();
+        return "MariaDB, conectada como $yo";
+    } catch (Throwable $e) {
+        return 'sin base de datos (' . $e->getMessage() . ')';
+    }
+}
+
+===== app/app.py =====
+# API de Radio Marea: los podcasts y el estudio, en JSON (Flask detrás de Gunicorn, detrás de Nginx).
+# Lee su configuración del entorno (servidor/radio.env, al arrancar). Si cambias algo: ./practica.sh recargar
+import os
+
+import pymysql
+from flask import Flask, abort, jsonify, request, session
+from werkzeug.middleware.proxy_fix import ProxyFix
+
+app = Flask(__name__)
+app.json.ensure_ascii = False                               # las tildes, tal cual en el JSON
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1)   # 👀 se fía de UNA capa de proxy: nuestro Nginx
+
+# ✍️ B2 · La llave de las sesiones (UD5, apartado 7.3). Así viene: escrita aquí, corta y conocida por todos.
+#         Que salga del entorno (SECRET_KEY, en servidor/radio.env). Y si no está, que la API no arranque.
+
+# app.secret_key = "cambiame"
+
+app.secret_key = os.environ["SECRET_KEY"]
+
+
+
+
+
+# 👀 Datos de prueba, para el bloque B (todavía sin base de datos). En el C3 dejan de usarse.
+PODCASTS_DE_PRUEBA = [
+    {"id": 1, "titulo": "Las corvinas de octubre (prueba)", "programa": "Cocina de lonja", "minutos": 28},
+    {"id": 2, "titulo": "Especial rock andaluz (prueba)", "programa": "Mareas de rock", "minutos": 58},
+    {"id": 3, "titulo": "El faro y sus fareros (prueba)", "programa": "Faro de medianoche", "minutos": 45},
+]
+
+
+# ✍️ C2 · La conexión con MariaDB (UD6, apartado 5.2): host, base, usuario y contraseña, del entorno (radio.env).
+#         Cada fila, un diccionario. Nada escrito a mano.
+ # def conectar():
+ #    raise RuntimeError("Sin hacer: conectar() (C2)")
+
+
+
+def conectar():
+    return pymysql.connect(
+        host=os.environ["DB_HOST"],
+        user=os.environ["DB_USER"],
+        password=os.environ["DB_PASS"],
+        database=os.environ["DB_NAME"],
+        charset="utf8mb4",
+        cursorclass=pymysql.cursors.DictCursor,
+    )
+ 
+
+
+# ✍️ C3 · Los podcasts de la tabla podcasts, del más nuevo al más viejo, con id, titulo, programa y minutos.
+#         Si buscar no está vacío, solo los que lo llevan en el título (LIKE). Lo escribe el oyente: consulta preparada.
+def leer_podcasts(buscar=""):
+    return [p for p in PODCASTS_DE_PRUEBA if buscar.lower() in p["titulo"].lower()]
+
+
+@app.route("/api/salud")
+def salud():
+    # 👀 Si contesta, Gunicorn funciona. «bd» dice con qué usuario entra la API en MariaDB (o por qué no puede).
+    try:
+        with conectar() as c, c.cursor() as cur:
+            cur.execute("SELECT CURRENT_USER() AS yo")
+            bd = cur.fetchone()["yo"]
+    except Exception as e:                                  # sin base de datos todavía: la API sigue viva
+        bd = f"sin base de datos ({e})"
+    return jsonify({"ok": True, "bd": bd})
+
+
+@app.route("/api/quien")
+def quien():
+    # 👀 Lo que la API sabe del oyente. Sin las cabeceras X-Forwarded-* de Nginx, cree que el oyente es Nginx y que entró por http.
+    return jsonify({"ip": request.remote_addr, "esquema": request.scheme, "host": request.host})
+
+
+@app.route("/api/podcasts")
+def podcasts():
+    # 👀 La lista, para la app del móvil: /api/podcasts  o  /api/podcasts?buscar=faro
+    return jsonify(leer_podcasts(request.args.get("buscar", "")))
+
+
+# ✍️ B4 · Un podcast: /api/podcasts/2 (UD5, apartados 5 y 8).
+#         - Si existe: ese podcast en JSON (búscalo en lo que da leer_podcasts()).
+#         - Si no existe: {"error": "No existe ese podcast"} con un 404, también en JSON.
+#         - Solo GET: con cualquier otro método, 405 (eso lo hace Flask solo, si la ruta está bien declarada).
+#         - /api/podcasts/abc (no es un número) también es un 404.
+
+
+@app.route("/api/entrar", methods=["POST"])
+def entrar():
+    # 👀 El locutor entra con la contraseña del estudio (LOCUTOR_CLAVE, en radio.env) y se lleva la «pulsera» (UD5, apartado 7).
+    datos = request.get_json(silent=True) or {}
+    if datos.get("clave") != os.environ.get("LOCUTOR_CLAVE"):
+        return jsonify({"error": "Contraseña incorrecta"}), 401
+    session["locutor"] = datos.get("nombre", "locutor")
+    return jsonify({"ok": True, "hola": session["locutor"]})
+
+
+@app.route("/api/podcasts/<int:podcast_id>")
+def un_podcast(podcast_id):
+    for p in leer_podcasts():  # NO la lista de prueba directamente
+        if p["id"] == podcast_id:
+            return jsonify(p)
+
+    return jsonify({"error": "No existe ese podcast"}), 404
+
+
+
+
+#     • entrar() (/api/entrar): Valida la contraseña del locutor contra LOCUTOR_CLAVE. Si es correcta, guarda su nombre en la sesión (session["locutor"]) para darle acceso; si falla, devuelve un error 401.
+# • un_podcast(podcast_id) (/api/podcasts/<id>): Busca en la lista de podcasts el que coincida con el número de la URL y lo devuelve en JSON; si no existe, devuelve un error 404.
+
+
+
+    
+
+
+# @app.route("/api/estudio")
+# def estudio():
+    # ✍️ B2 · El panel del estudio: solo para quien ha entrado (lleva la pulsera, es decir, «locutor» en la sesión).
+    #         Sin pulsera: {"error": "Primero, POST /api/entrar"} con un 401. Ahora entra cualquiera.
+    #return jsonify({"locutor": session.get("locutor"), "siguiente": "Noticias del puerto, a las 13:00"})
+
+
+@app.route("/api/estudio")
+def estudio():
+    if "locutor" not in session:
+        return jsonify({"error": "Primero, POST /api/entrar"}), 401
+    return jsonify({"locutor": session.get("locutor"), "siguiente": "Noticias del puerto, a las 13:00"})
+
+
+===== ./sql/01-radio.sql =====
+-- Se ejecuta UNA vez, la primera vez que arranca MariaDB (el volumen «datos» está vacío).
+-- La base «radio» ya la crea MARIADB_DATABASE. Aquí: la parrilla de la semana y los podcasts.
+-- No lo cambies: lo tuyo va en sql/usuarios.sql (C1).
+USE radio;
+
+CREATE TABLE programas (
+  id      INT AUTO_INCREMENT PRIMARY KEY,
+  dia     VARCHAR(10) NOT NULL,             -- lunes … viernes
+  hora    TIME        NOT NULL,
+  nombre  VARCHAR(80) NOT NULL,
+  locutor VARCHAR(60) NOT NULL
+);
+INSERT INTO programas (dia, hora, nombre, locutor) VALUES
+  ('lunes',     '07:00', 'Despierta, Marea',         'Lola Ruiz'),
+  ('lunes',     '10:00', 'La tertulia del muelle',   'Paco Vela'),
+  ('lunes',     '13:00', 'Noticias del puerto',      'Redacción'),
+  ('lunes',     '22:00', 'Faro de medianoche',       'Toni Ancla'),
+  ('martes',    '07:00', 'Despierta, Marea',         'Lola Ruiz'),
+  ('martes',    '11:00', 'Cocina de lonja',          'Rocío Sal'),
+  ('martes',    '13:00', 'Noticias del puerto',      'Redacción'),
+  ('martes',    '18:00', 'Mareas de rock',           'Inés Barca'),
+  ('miercoles', '07:00', 'Despierta, Marea',         'Lola Ruiz'),
+  ('miercoles', '10:00', 'La tertulia del muelle',   'Paco Vela'),
+  ('miercoles', '13:00', 'Noticias del puerto',      'Redacción'),
+  ('miercoles', '20:00', 'Deporte de barrio',        'Juanma Remo'),
+  ('jueves',    '07:00', 'Despierta, Marea',         'Lola Ruiz'),
+  ('jueves',    '11:00', 'Cocina de lonja',          'Rocío Sal'),
+  ('jueves',    '13:00', 'Noticias del puerto',      'Redacción'),
+  ('jueves',    '18:00', 'Mareas de rock',           'Inés Barca'),
+  ('viernes',   '07:00', 'Despierta, Marea',         'Lola Ruiz'),
+  ('viernes',   '13:00', 'Noticias del puerto',      'Redacción'),
+  ('viernes',   '20:00', 'Deporte de barrio',        'Juanma Remo'),
+  ('viernes',   '22:00', 'Faro de medianoche',       'Toni Ancla');
+
+CREATE TABLE podcasts (
+  id       INT AUTO_INCREMENT PRIMARY KEY,
+  titulo   VARCHAR(120) NOT NULL,
+  programa VARCHAR(80)  NOT NULL,
+  minutos  INT          NOT NULL,
+  fecha    DATE         NOT NULL
+);
+INSERT INTO podcasts (titulo, programa, minutos, fecha) VALUES
+  ('Las corvinas de octubre',             'Cocina de lonja',        28, '2026-10-20'),
+  ('Entrevista a la cofradía de pescadores', 'La tertulia del muelle', 52, '2026-10-26'),
+  ('Especial rock andaluz',               'Mareas de rock',         58, '2026-10-27'),
+  ('El faro y sus fareros',               'Faro de medianoche',     45, '2026-10-29'),
+  ('Final del torneo de barrio',          'Deporte de barrio',      40, '2026-10-30'),
+  ('Atún de almadraba, paso a paso',      'Cocina de lonja',        31, '2026-11-03');
+
+===== ./sql/usuarios.sql =====
+-- ✍️ C1 · Los usuarios de la base de datos de Radio Marea (UD6, apartado 3).
+-- Se aplica como root, dentro del servidor de MariaDB, con: ./practica.sh sql
+-- Lo puedes aplicar todas las veces que quieras: por eso cada orden empieza con «IF NOT EXISTS» / «IF EXISTS».
+
+-- 👀 Ejemplo: un usuario para las copias de seguridad, que solo lee. Así se crea, y así se le da permiso.
+CREATE USER IF NOT EXISTS 'radio_copias'@'%' IDENTIFIED BY '***';
+GRANT SELECT ON radio.* TO 'radio_copias'@'%';
+
+-- ✍️ C1.1 · El usuario de la web y de la API: radio_web, con una contraseña larga (la tuya).
+--          La web y la API solo LEEN la parrilla y los podcasts: los permisos justos, solo en la base radio.
+--          La web y la API están en OTROS ordenadores (php, app), no en el de la base de datos.
+
+
+-- CREATE USER IF NOT EXISTS 'radio_web'@'%' IDENTIFIED BY 'PonAqui-Tu-
+-- Contraseña-Larga-2026';
+
+-- GRANT SELECT ON radio.* TO 'radio_web'@'%';
+
+
+
+
+CREATE USER IF NOT EXISTS 'radio_web'@'%' IDENTIFIED BY '***';
+GRANT SELECT ON radio.* TO 'radio_web'@'%';
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+-- 1. Edita sql/usuarios.sql
+
+-- Abre sql/usuarios.sql y deja el bloque de radio_web así (asegurándote de poner la misma contraseña exacta que tienes en DB_PASS dentro de servidor/radio.env, y sin ningún otro GRANT para radio_web):
+-- sql
+-- CREATE USER IF NOT EXISTS 'radio_web'@'%' IDENTIFIED BY '***';
+-- ALTER USER 'radio_web'@'%' IDENTIFIED BY '***';
+-- GRANT SELECT ON radio.* TO 'radio_web'@'%';
+-- FLUSH PRIVILEGES;
+-- Usa el código con precaución.
+-- (Nota: Si antes llegaste a ejecutar en la consola de MariaDB el GRANT SELECT, INSERT, UPDATE, DELETE..., ejecuta primero dentro de MariaDB DROP USER IF EXISTS 'radio_web'@'%'; para limpiarle los permisos anteriores, o pon esa línea DROP USER IF EXISTS 'radio_web'@'%'; al principio del bloque en sql/usuarios.sql antes de crearlo).
+
+-- 2. Aplica el archivo SQL con el script de la práctica
+
+-- En tu terminal (fuera de MariaDB), ejecuta el comando que te indica la pista:
+-- bash
+-- ./practica.sh sql
+-- Usa el código con precaución.
+
+-- 3. Comprueba el bloque C
+
+-- Asegúrate de que servidor/radio.env tiene esa misma contraseña en DB_PASS y ejecuta:
+-- bash
+-- docker compose up -d --force-recreate
+-- ./practica.sh comprobar c
+
+
+
+
+
+-- ✍️ C1.2 · root solo puede entrar desde el propio servidor de la base de datos.
+
+
+DROP USER IF EXISTS 'root'@'%';
+
+
+
+-- Un usuario es nombre + desde dónde: 'radio_web'@'%' . La web (php) y la API (app)
+-- son OTROS contenedores, no el de la base de datos: con 'localhost' no podrían
+-- entrar. Por eso '%' .
+-- Permisos justos: SELECT ON radio.* , no ON *.* (sería permiso en todas las bases
+-- del servidor) ni ALL PRIVILEGES . Si alguien cuela una orden SQL, no podrá cambiar ni
+-- borrar nada.
+-- Idempotente: IF NOT EXISTS / IF EXISTS permiten repetir el fichero sin error.
+-- root@'%': root desde cualquier sitio es la puerta más peligrosa; solo se queda
+-- root@localhost .
+-- Elige una contraseña larga tuya y apunta la misma en radio.env: la corrección rehace
+-- radio.env con DB_USER y DB_PASS sacados de tu usuarios.sql.
