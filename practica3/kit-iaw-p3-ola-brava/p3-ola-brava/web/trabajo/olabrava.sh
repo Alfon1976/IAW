@@ -17,12 +17,45 @@ informe)                     # 👀 resuelto: cómo está la web, de un vistazo
     ;;
 
 exportar)                    # ✍️ A4 · las noticias en dos formatos: WXR (para otro WordPress) y CSV (para una hoja de cálculo)
-    echo "✘ exportar: sin hacer" >&2; exit 1
+   
+    mkdir -p /trabajo/exportar
+
+    wp export \
+        --dir=/trabajo/exportar \
+        --post_type=post \
+        --post_status=publish
+
+    wp post list \
+        --post_type=post \
+        --post_status=publish \
+        --fields=ID,post_date,post_title,post_author \
+        --format=csv \
+        > "/trabajo/exportar/noticias-$fecha.csv"
+
+    echo "Exportación terminada"
     ;;
 
+
 copia)                       # ✍️ A4 · la base de datos + wp-content, en una carpeta con la fecha; se guardan las 2 últimas
-    echo "✘ copia: sin hacer" >&2; exit 1
+    destino="$COPIAS/$fecha"
+
+    mkdir -p "$destino"
+
+    wp db export "$destino/olabrava.sql"
+
+    tar -czf "$destino/wp-content.tar.gz" \
+        -C "$WEB" wp-content
+
+    echo "Copia creada en $destino"
+
+    # Conservar solamente las dos últimas copias
+    ls -1d "$COPIAS"/*/ 2>/dev/null \
+        | sort \
+        | head -n -"$GUARDAR" \
+        | xargs -r rm -rf
+
     ;;
+
 
 restaurar)                   # 👀 resuelto: la copia que se diga, o la última; antes, comprobar que está entera
     ls -d "$COPIAS"/*/ >/dev/null 2>&1 || { echo "✘ No hay ninguna copia en $COPIAS" >&2; exit 1; }
