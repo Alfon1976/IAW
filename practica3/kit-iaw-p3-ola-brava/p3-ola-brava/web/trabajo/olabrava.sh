@@ -57,6 +57,36 @@ copia)                       # ✍️ A4 · la base de datos + wp-content, en un
     ;;
 
 
+alta)
+    usuario="${2:-}"
+    nombre="${3:-}"
+
+    if [ -z "$usuario" ] || [ -z "$nombre" ]; then
+        echo "Uso: $0 alta USUARIO \"Nombre Apellido\"" >&2
+        exit 1
+    fi
+
+    # Comprobar si el usuario ya existe
+    if wp user get "$usuario" >/dev/null 2>&1; then
+        echo "El usuario $usuario ya existe"
+        exit 0
+    fi
+
+    # Crear el usuario con rol monitor
+    wp user create "$usuario" \
+      "$usuario@olabrava.localhost" \
+      --role=monitor \
+      --display_name="$nombre"
+
+    echo "Usuario $usuario creado correctamente"
+    
+    
+
+     ;;
+
+   
+
+
 restaurar)                   # 👀 resuelto: la copia que se diga, o la última; antes, comprobar que está entera
     ls -d "$COPIAS"/*/ >/dev/null 2>&1 || { echo "✘ No hay ninguna copia en $COPIAS" >&2; exit 1; }
     origen="${2:-$(ls -1d "$COPIAS"/*/ | tail -n 1)}"
@@ -72,7 +102,10 @@ restaurar)                   # 👀 resuelto: la copia que se diga, o la última
     ;;
 
 *)
-    echo "Uso: $0 informe | exportar | copia | restaurar [carpeta]" >&2
-    exit 1
-    ;;
+    
+    echo "Uso: $0 informe | exportar | copia | alta USUARIO \"Nombre Apellido\" | restaurar [carpeta]" >&2
+        exit 1
+        ;;
+   
+  
 esac

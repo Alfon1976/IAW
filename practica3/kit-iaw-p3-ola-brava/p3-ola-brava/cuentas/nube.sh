@@ -181,3 +181,63 @@ occ user_oidc:provider "Keycloak" \
 
 echo "¡Configuración completada! Ya puedes probar el inicio de sesión en http://nube.localhost:8471"
 
+echo "— A★: Lucía y el campamento —"
+
+# Crear a Lucía
+kc create users -r olabrava \
+  -s username=lucia \
+  -s email=lucia@olabrava.localhost \
+  -s firstName=Lucía \
+  -s lastName=Sol \
+  -s emailVerified=true \
+  -s enabled=true
+
+kc set-password -r olabrava \
+  --username lucia \
+  --new-password "$CLAVE_PERSONAL"
+
+# Buscar identificador de Lucía
+u=$(kc get users -r olabrava -q username=lucia \
+  --fields id --format csv --noquotes)
+
+# Buscar grupo monitores
+g=$(kc get groups -r olabrava -q search=monitores \
+  --fields id --format csv --noquotes)
+
+# Añadir Lucía a monitores
+kc update users/$u/groups/$g -r olabrava \
+  -s realm=olabrava -s userId=$u -s groupId=$g -n
+
+# Crear grupo campamento
+kc create groups -r olabrava -s name=campamento
+
+# Buscar grupo campamento
+g=$(kc get groups -r olabrava -q search=campamento \
+  --fields id --format csv --noquotes)
+
+# Añadir Lucía
+kc update users/$u/groups/$g -r olabrava \
+  -s realm=olabrava -s userId=$u -s groupId=$g -n
+
+# Añadir Tomás
+t=$(kc get users -r olabrava -q username=tomas \
+  --fields id --format csv --noquotes)
+
+kc update users/$t/groups/$g -r olabrava \
+  -s realm=olabrava -s userId=$t -s groupId=$g -n
+
+
+echo "— A★: configuración de Nextcloud —"
+
+# Trabajos en segundo plano mediante cron
+occ background:cron
+
+# Caché local APCu
+occ config:system:set memcache.local \
+  --value='\OC\Memcache\APCu'
+
+# Región telefónica España
+occ config:system:set default_phone_region \
+  --value=ES
+
+
